@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 
-from .const import DOMAIN, METHODS, OBJ
+from .const import DOMAIN, METHODS
 from .entity import BaseMoonrakerEntity
 from custom_components.moonraker.__init__ import MoonrakerDataUpdateCoordinator
 
@@ -37,12 +37,9 @@ async def _power_device_updater(coordinator):
 async def async_setup_output_pin(coordinator, entry, async_add_entities):
     """Set optional switch platform for non-PWM output pins."""
 
-    object_list = await coordinator.async_fetch_data(METHODS.PRINTER_OBJECTS_LIST)
+    object_list = await coordinator.async_get_printer_objects_list()
 
-    query_obj = {OBJ: {"configfile": ["settings"]}}
-    settings = await coordinator.async_fetch_data(
-        METHODS.PRINTER_OBJECTS_QUERY, query_obj, quiet=True
-    )
+    settings = await coordinator.async_get_config_settings()
 
     config_settings = (
         settings.get("status", {}).get("configfile", {}).get("settings", {})
@@ -50,7 +47,7 @@ async def async_setup_output_pin(coordinator, entry, async_add_entities):
 
     switches = []
 
-    for obj in object_list["objects"]:
+    for obj in object_list.get("objects", []):
         if not obj.startswith("output_pin "):
             continue
 
@@ -72,7 +69,7 @@ async def async_setup_output_pin(coordinator, entry, async_add_entities):
         switches.append(desc)
 
     coordinator.load_sensor_data(switches)
-    await coordinator.async_refresh()
+    await coordinator.async_refresh_new_data()
     async_add_entities(
         [MoonrakerDigitalOutputPin(coordinator, entry, desc) for desc in switches]
     )
@@ -90,7 +87,7 @@ async def async_setup_power_device(coordinator, entry, async_add_entities):
     coordinator.add_data_updater(_power_device_updater)
 
     sensors = []
-    for device in power_devices["devices"]:
+    for device in power_devices.get("devices", []):
         desc = MoonrakerSwitchSensorDescription(
             key=device["device"],
             sensor_name=device["device"],
@@ -101,7 +98,7 @@ async def async_setup_power_device(coordinator, entry, async_add_entities):
         sensors.append(desc)
 
     coordinator.load_sensor_data(sensors)
-    await coordinator.async_refresh()
+    await coordinator.async_refresh_new_data()
     async_add_entities(
         [MoonrakerPowerDeviceSwitchSensor(coordinator, entry, desc) for desc in sensors]
     )
@@ -131,10 +128,20 @@ class MoonrakerPowerDeviceSwitchSensor(MoonrakerSwitchSensor):
     """Moonraker power device switch class."""
 
     @property
+    def available(self) -> bool:
+        """Return True if last update succeeded and the device's power state is known."""
+        devices = self.coordinator.data.get("power_devices", {}).get("devices", [])
+        return super().available and any(
+            device["device"] == self.sensor_name and "status" in device
+            for device in devices
+        )
+
+    @property
     def is_on(self) -> bool:
         """Return true if the switch is on."""
         current_state = False
-        for device in self.coordinator.data["power_devices"]["devices"]:
+        devices = self.coordinator.data.get("power_devices", {}).get("devices", [])
+        for device in devices:
             if device["device"] == self.sensor_name:
                 current_state = device["status"] == "on"
         return current_state
@@ -163,6 +170,12 @@ class MoonrakerDigitalOutputPin(MoonrakerSwitchSensor):
         """Init."""
         super().__init__(coordinator, entry, description)
         self.pin = description.sensor_name.replace("output_pin ", "")
+
+    @property
+    def available(self) -> bool:
+        """Return True if last update succeeded and the pin's value is known."""
+        status = self.coordinator.data.get("status", {}).get(self.sensor_name)
+        return super().available and isinstance(status, dict) and "value" in status
 
     @property
     def is_on(self) -> bool:

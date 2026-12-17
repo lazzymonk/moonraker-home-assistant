@@ -7,7 +7,7 @@ from homeassistant.const import Platform
 # Base component constants
 DOMAIN = "moonraker"
 DOMAIN_DATA = f"{DOMAIN}_data"
-VERSION = "1.13.4"
+VERSION = "1.15.1"
 MANIFACTURER = "@marcolivierarsenault"
 
 # Platforms
@@ -29,6 +29,23 @@ CONF_PRINTER_NAME = "printer_name"
 CONF_OPTION_CAMERA_STREAM = "camera_stream_url"
 CONF_OPTION_CAMERA_SNAPSHOT = "camera_snapshot_url"
 CONF_OPTION_POLLING_RATE = "polling_rate"
+
+# Polling intervals in seconds
+DEFAULT_POLLING_RATE = 30
+MIN_POLLING_RATE = 1
+PRINTING_POLLING_RATE = 2
+
+# Pushed changes to settings and states are passed to entities at most once
+# per this many seconds (a print state change is passed on straight away)
+PUSH_UPDATE_INTERVAL = 1
+
+# Moonraker websocket notifications
+NOTIFY_FILELIST_CHANGED = "notify_filelist_changed"
+NOTIFY_KLIPPY_DISCONNECTED = "notify_klippy_disconnected"
+NOTIFY_KLIPPY_READY = "notify_klippy_ready"
+NOTIFY_KLIPPY_SHUTDOWN = "notify_klippy_shutdown"
+NOTIFY_STATUS_UPDATE = "notify_status_update"
+
 CONF_OPTION_QUIET_UNREACHABLE = "quiet_unreachable_devices"
 CONF_OPTION_POWER_SWITCH = "power_switch_entity"
 CONF_OPTION_CAMERA_PORT = "camera_port"
@@ -42,6 +59,18 @@ OBJ = "objects"
 # API timeout
 TIMEOUT = 10
 
+# U1 Custom Filament Attributes
+U1_PRINT_TASK_CONFIG = "print_task_config"
+U1_FILAMENT_ATTRIBUTES = [
+    "filament_color_rgba",
+    "filament_vendor",
+    "filament_type",
+    "filament_sub_type",
+    "filament_official",
+    "filament_sku",
+    "filament_edit",
+    "filament_soft",
+]
 # CONNECTION DATA
 DEFAULT_PORT = 7125
 
@@ -71,11 +100,14 @@ class METHODS(Enum):
     PRINTER_PRINT_PAUSE = "printer.print.pause"
     PRINTER_PRINT_RESUME = "printer.print.resume"
     PRINTER_FIRMWARE_RESTART = "printer.firmware_restart"
+    SERVER_FILES_GET_DIRECTORY = "server.files.get_directory"
     SERVER_FILES_METADATA = "server.files.metadata"
     SERVER_HISTORY_TOTALS = "server.history.totals"
     SERVER_HISTORY_RESET_TOTALS = "server.history.reset_totals"
     SERVER_JOB_QUEUE_STATUS = "server.job_queue.status"
     SERVER_JOB_QUEUE_START = "server.job_queue.start"
+    SERVER_JOB_QUEUE_POST_JOB = "server.job_queue.post_job"
+    SERVER_JOB_QUEUE_DELETE_JOB = "server.job_queue.delete_job"
     SERVER_RESTART = "server.restart"
     SERVER_WEBCAMS_LIST = "server.webcams.list"
     SERVER_SPOOLMAN_ID = "server.spoolman.status"
@@ -108,3 +140,9 @@ class PRINTERSTATES(ExtendedEnum):
     STARTUP = "startup"
     SHUTDOWN = "shutdown"
     ERROR = "error"
+
+
+# Image files the thumbnail camera can fall back to in a thumbnail folder
+THUMBNAIL_EXTENSIONS = (".png", ".jpg", ".jpeg")
+# Folder images tried when the named thumbnail is missing, largest first
+MAX_FALLBACK_THUMBNAILS = 3

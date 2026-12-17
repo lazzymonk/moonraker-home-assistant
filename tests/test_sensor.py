@@ -6,7 +6,7 @@ from unittest.mock import patch
 from homeassistant.helpers import entity_registry as er
 import pytest
 from homeassistant.helpers.entity_registry import async_get as get_entity_registry
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
@@ -15,8 +15,11 @@ from custom_components.moonraker.const import DOMAIN, PRINTSTATES
 from custom_components.moonraker.sensor import (
     _get_progress_value,
     calculate_current_layer,
+    calculate_memory_used,
     calculate_pct_job,
     calculate_print_progress,
+    calculate_projected_total,
+    calculate_time_left,
     calculate_total_layer,
     format_idle_timeout_state,
 )
@@ -45,8 +48,13 @@ DEFAULT_VALUES = [
     ("mainsail_progress", "90.7810423766328"),
     ("mainsail_bed_power", "26.0537452725334"),
     ("mainsail_extruder_power", "66.6710806392505"),
+    ("mainsail_fan_speed", "51.23"),
     ("mainsail_fan_rpm", "3000.12321"),
     ("mainsail_fan_temp", "32.43"),
+    ("mainsail_fan_temp_speed", "50.0"),
+    ("mainsail_fan_temp_rpm", "1500.0"),
+    ("mainsail_fan_case_speed", "100.0"),
+    ("mainsail_missing_config_speed", "25.0"),
     ("mainsail_tmc2240_stepper_x_temp", "32.43"),
     ("mainsail_bme280_temp", "32.43"),
     ("mainsail_htu21d_temp", "32.43"),
@@ -146,6 +154,77 @@ async def test_sensors(hass):
 
     assert hass.states.get("sensor.mainsail_my_super_heater_target") is None
     assert hass.states.get("sensor.mainsail_mixed_case_target") is None
+
+
+TEMPERATURE_SENSORS = [
+    # temperature_sensor, temperature_probe, temperature_fan, tmc2240 and
+    # environmental sensors (bme280, htu21d, aht10, aht20_f, sht3x, lm75)
+    "mainsail_mcu_temp",
+    "mainsail_eddy_temp",
+    "mainsail_fan_temp",
+    "mainsail_tmc2240_stepper_x_temp",
+    "mainsail_bme280_temp",
+    "mainsail_htu21d_temp",
+    "mainsail_aht10_temp",
+    "mainsail_heater_box1_temp",
+    "mainsail_sht3x_temp",
+    "mainsail_lm75_temp",
+    # extruders and the bed
+    "mainsail_bed_temperature",
+    "mainsail_extruder_temperature",
+    "mainsail_extruder1_temperature",
+    # heater_generic
+    "mainsail_my_super_heater_temperature",
+    "mainsail_mixed_case_temperature",
+]
+
+
+async def test_temperature_sensors_have_device_class(hass):
+    """Temperature sensors report the temperature device class."""
+    config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    for sensor in TEMPERATURE_SENSORS:
+        state = hass.states.get(f"sensor.{sensor}")
+        assert state is not None, f"Missing sensor.{sensor}"
+        assert state.attributes["device_class"] == "temperature", sensor
+        assert state.attributes["unit_of_measurement"] == "°C", sensor
+        assert state.attributes["state_class"] == "measurement", sensor
+
+    # Power and humidity readings next to them are not temperatures
+    for sensor in ("mainsail_bed_power", "mainsail_heater_box1_humidity"):
+        state = hass.states.get(f"sensor.{sensor}")
+        assert state.attributes.get("device_class") != "temperature", sensor
+
+
+@pytest.mark.parametrize(
+    ("sensor", "device_class", "unit"),
+    [
+        ("mainsail_bme280_temp_pressure", "atmospheric_pressure", "hPa"),
+        ("mainsail_bme280_temp_humidity", "humidity", "%"),
+        ("mainsail_htu21d_temp_humidity", "humidity", "%"),
+        ("mainsail_aht10_temp_humidity", "humidity", "%"),
+        ("mainsail_sht3x_temp_humidity", "humidity", "%"),
+        ("mainsail_heater_box1_humidity", "humidity", "%"),
+        ("mainsail_heater_box2_humidity", "humidity", "%"),
+    ],
+)
+async def test_environmental_sensors_have_device_class(
+    hass, sensor, device_class, unit
+):
+    """Pressure and humidity sensors report their device class."""
+    config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(f"sensor.{sensor}")
+    assert state is not None, f"Missing sensor.{sensor}"
+    assert state.attributes["device_class"] == device_class
+    assert state.attributes["unit_of_measurement"] == unit
+    assert state.attributes["state_class"] == "measurement"
 
 
 async def test_idle_timeout_state_normalized(hass, get_data):
@@ -270,6 +349,40 @@ async def test_sensors_not_printing(
     assert hass.states.get(f"sensor.{sensor_not_printing}").state == value
 
 
+@pytest.mark.parametrize(
+    "print_state",
+    [
+        PRINTSTATES.PAUSED.value,
+        PRINTSTATES.COMPLETE.value,
+        PRINTSTATES.CANCELLED.value,
+        PRINTSTATES.ERROR.value,
+    ],
+)
+@pytest.mark.parametrize(
+    "sensor, value",
+    [
+        ("mainsail_filename", "CE3E3V2_picture_frame_holder.gcode"),
+        ("mainsail_print_duration", "133.575469144767"),
+        ("mainsail_filament_used", "5.0"),
+    ],
+)
+async def test_job_sensors_kept_until_standby(
+    hass,
+    print_state,
+    sensor,
+    value,
+    get_data,
+):
+    """Job sensors keep the last job's values until the printer is in standby."""
+    get_data["status"]["print_stats"]["state"] = print_state
+    config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(f"sensor.{sensor}").state == value
+
+
 async def test_print_speed_missing_speed(hass, get_data):
     """Print speed sensor reports unknown when data missing while printing."""
 
@@ -346,18 +459,19 @@ async def test_eta(hass):
     """Test."""
     config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
     config_entry.add_to_hass(hass)
+    before = dt.datetime.now(dt.timezone.utc)
     await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
+    after = dt.datetime.now(dt.timezone.utc)
 
     state = hass.states.get("sensor.mainsail_print_eta")
+    eta = dt.datetime.strptime(state.state, "%Y-%m-%dT%H:%M:%S%z")
 
-    # ETA is rounded to nearest minute, so allow ±30 seconds tolerance
-    assert dt.datetime.strptime(state.state, "%Y-%m-%dT%H:%M:%S%z") < dt.datetime.now(
-        dt.timezone.utc
-    ) + dt.timedelta(0, 1182.94 + 30)
-    assert dt.datetime.strptime(state.state, "%Y-%m-%dT%H:%M:%S%z") > dt.datetime.now(
-        dt.timezone.utc
-    ) + dt.timedelta(0, 1182.94 - 30)
+    # The ETA is computed at some point during setup and rounded to the
+    # nearest minute, so it is within 30 s of (that moment + time left).
+    time_left = dt.timedelta(seconds=1182.94)
+    rounding = dt.timedelta(seconds=30)
+    assert before + time_left - rounding <= eta <= after + time_left + rounding
 
 
 async def test_slicer_time_left(hass, get_data):
@@ -412,6 +526,90 @@ async def test_calculate_pct_job_no_filament_no_time(data_for_calculate_pct):
     data_for_calculate_pct["filament_total"] = 0
     data_for_calculate_pct["estimated_time"] = 0
     assert calculate_pct_job(data_for_calculate_pct) == 0.6
+
+
+@pytest.mark.parametrize("filament_used", [2, 4])
+async def test_calculate_pct_job_filament_over_estimate(
+    data_for_calculate_pct, filament_used
+):
+    """Filament used beyond the slicer's total leaves the filament estimate out."""
+    data_for_calculate_pct["status"]["print_stats"]["filament_used"] = filament_used
+    assert calculate_pct_job(data_for_calculate_pct) == 0.6
+
+
+async def test_eta_after_start_macro_purge(hass, get_data):
+    """A purge longer than the print's filament doesn't hide the ETA.
+
+    Seen on a QIDI Q2: the slicer expected 50 mm, the start macro had already
+    purged about 105 mm while file progress was still 1.2%.
+    """
+    get_data["status"]["print_stats"]["filament_used"] = 105.0
+    get_data["status"]["print_stats"]["print_duration"] = 180.0
+    get_data["status"]["display_status"]["progress"] = 0.5
+    with patch(
+        "custom_components.moonraker.MoonrakerDataUpdateCoordinator._async_get_gcode_file_detail",
+        return_value={
+            "estimated_time": 678,
+            "filament_total": 50.0,
+            "thumbnails_path": None,
+        },
+    ):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        before = dt.datetime.now(dt.timezone.utc)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+        after = dt.datetime.now(dt.timezone.utc)
+
+    # 180 s at 50%: about 180 s left, rounded to the nearest minute
+    eta = dt.datetime.fromisoformat(hass.states.get("sensor.mainsail_print_eta").state)
+    time_left = dt.timedelta(seconds=180)
+    rounding = dt.timedelta(seconds=30)
+    assert before + time_left - rounding <= eta <= after + time_left + rounding
+    assert float(hass.states.get("sensor.mainsail_print_time_left").state) == 0.05
+
+
+async def test_time_left_unknown_before_first_progress(hass, get_data):
+    """No progress yet: time left and projected total are unknown, not negative.
+
+    Seen on a QIDI Q2: during the start macro the printer reports progress 0
+    while the purge (about 300 mm) is already past the slicer's 50 mm, so
+    only the zero progress is left to estimate from.
+    """
+    get_data["status"]["print_stats"]["filament_used"] = 307.0
+    get_data["status"]["print_stats"]["print_duration"] = 180.0
+    get_data["status"]["display_status"]["progress"] = 0.0
+    with patch(
+        "custom_components.moonraker.MoonrakerDataUpdateCoordinator._async_get_gcode_file_detail",
+        return_value={
+            "estimated_time": 678,
+            "filament_total": 50.0,
+            "thumbnails_path": None,
+        },
+    ):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.mainsail_print_time_left").state == "unknown"
+    assert (
+        hass.states.get("sensor.mainsail_print_projected_total_duration").state
+        == "unknown"
+    )
+    assert hass.states.get("sensor.mainsail_print_eta").state == "unknown"
+
+
+async def test_calculate_time_left(data_for_calculate_pct):
+    """Projected total and time left in seconds, None without progress."""
+    # progress 0.6 and filament 1 of 2: 55% done after 6 s
+    assert calculate_projected_total(data_for_calculate_pct) == pytest.approx(6 / 0.55)
+    assert calculate_time_left(data_for_calculate_pct) == pytest.approx(6 / 0.55 - 6)
+
+    data_for_calculate_pct["status"]["display_status"]["progress"] = 0.0
+    data_for_calculate_pct["status"]["print_stats"]["filament_used"] = 2
+    assert calculate_projected_total(data_for_calculate_pct) is None
+    assert calculate_time_left(data_for_calculate_pct) is None
 
 
 async def test_calculate_pct_job_missing_progress(data_for_calculate_pct):
@@ -534,6 +732,130 @@ async def test_calculate_print_progress_invalid_status():
     assert calculate_print_progress(None) == 0.0
 
 
+async def test_calculate_print_progress_multi_plate_secondary_uses_status():
+    """Secondary plates in multi-plate files should not use plate 1 byte offsets."""
+    data = {
+        "gcode_start_byte": 19813,
+        "gcode_end_byte": 4787415,
+        "status": {
+            "print_stats": {
+                "filename": "model.gcode.3mf",
+                "plateindex": "2",
+            },
+            "virtual_sdcard": {
+                "file_position": 7390167,
+                "file_size": 11143159,
+                "plate_index": "2",
+                "progress": 0.6632,
+            },
+            "display_status": {"progress": 0.62},
+        },
+    }
+
+    assert calculate_print_progress(data) == pytest.approx(0.62)
+
+
+async def test_calculate_print_progress_multi_plate_first_plate_uses_offsets():
+    """Plate 1 of a multi-plate file keeps the file-relative calculation."""
+    data = {
+        "gcode_start_byte": 100,
+        "gcode_end_byte": 1100,
+        "status": {
+            "print_stats": {
+                "filename": "model.gcode.3mf",
+                "plateindex": "1",
+            },
+            "virtual_sdcard": {
+                "file_position": 600,
+                "file_size": 5000,
+                "plate_index": "1",
+                "progress": 0.12,
+            },
+            "display_status": {"progress": 0.1},
+        },
+    }
+
+    assert calculate_print_progress(data) == pytest.approx(0.5)
+
+
+async def test_calculate_print_progress_zero_file_size_uses_offsets():
+    """A zero file_size is treated as unknown and does not block the offsets."""
+    data = {
+        "gcode_start_byte": 100,
+        "gcode_end_byte": 1100,
+        "status": {
+            "print_stats": {"filename": "model.gcode"},
+            "virtual_sdcard": {
+                "file_position": 350,
+                "file_size": 0,
+                "progress": 0.9,
+            },
+        },
+    }
+
+    assert calculate_print_progress(data) == pytest.approx(0.25)
+
+
+async def test_calculate_print_progress_multi_plate_print_stats_plateindex():
+    """Verify plateindex in print_stats triggers fallback when > 1."""
+    data = {
+        "gcode_start_byte": 100,
+        "gcode_end_byte": 1100,
+        "status": {
+            "print_stats": {
+                "filename": "model.gcode.3mf",
+                "plateindex": "3",
+            },
+            "virtual_sdcard": {
+                "file_position": 600,
+                "progress": 0.42,
+            },
+        },
+    }
+
+    assert calculate_print_progress(data) == pytest.approx(0.42)
+
+
+async def test_calculate_print_progress_multi_plate_indexes_disagree():
+    """Either plate field above 1 triggers the fallback, even if the other is unusable."""
+    data = {
+        "gcode_start_byte": 100,
+        "gcode_end_byte": 1100,
+        "status": {
+            "print_stats": {
+                "filename": "model.gcode.3mf",
+                "plateindex": "2",
+            },
+            "virtual_sdcard": {
+                "file_position": 600,
+                "plate_index": "unknown",
+                "progress": 0.42,
+            },
+        },
+    }
+
+    assert calculate_print_progress(data) == pytest.approx(0.42)
+
+
+async def test_calculate_print_progress_end_byte_exceeds_file_size():
+    """Fallback when metadata gcode_end_byte exceeds virtual_sdcard file_size."""
+    data = {
+        "gcode_start_byte": 100,
+        "gcode_end_byte": 5000,
+        "status": {
+            "print_stats": {"filename": "model.gcode.3mf"},
+            "virtual_sdcard": {
+                "file_position": 1000,
+                "file_size": 2000,
+                "progress": 0.5,
+            },
+            "display_status": {"progress": 0.48},
+        },
+    }
+
+    assert calculate_print_progress(data) == pytest.approx(0.48)
+
+
 async def test_no_history_data(
     hass,
     get_data,
@@ -601,8 +923,8 @@ async def test_no_fan_sensor(hass, get_data, get_printer_objects_list):
     await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
 
-    state = hass.states.get("sensor.mainsail_fan_rpm")
-    assert state is None
+    assert hass.states.get("sensor.mainsail_fan_speed") is None
+    assert hass.states.get("sensor.mainsail_fan_rpm") is None
 
 
 async def test_no_fan_rpm(hass, get_data, get_printer_objects_list):
@@ -615,9 +937,30 @@ async def test_no_fan_rpm(hass, get_data, get_printer_objects_list):
     await hass.async_block_till_done()
 
     assert hass.states.get("sensor.mainsail_fan_rpm") is None
+    assert hass.states.get("sensor.mainsail_fan_speed").state == "51.23"
 
     # Already None in the data
     assert hass.states.get("sensor.mainsail_heater_fan_rpm") is None
+    assert hass.states.get("sensor.mainsail_fan_case_rpm") is None
+
+    # Field missing from the data
+    assert hass.states.get("sensor.mainsail_missing_config_rpm") is None
+
+
+async def test_stopped_fan_rpm(hass, get_data, get_printer_objects_list):
+    """Test a stopped fan with a tachometer still gets an RPM sensor."""
+    get_data["status"]["temperature_fan fan_temp"]["rpm"] = 0.0
+    get_data["status"]["heater_fan heater_fan"]["rpm"] = 0.0
+    get_data["status"]["fan"]["rpm"] = 0.0
+
+    config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.mainsail_fan_temp_rpm").state == "0.0"
+    assert hass.states.get("sensor.mainsail_heater_fan_rpm").state == "0.0"
+    assert hass.states.get("sensor.mainsail_fan_rpm").state == "0.0"
 
 
 async def test_multi_mcu_sensor_data(hass, get_data, get_printer_objects_list):
@@ -1179,6 +1522,39 @@ async def test_spoolman_spool_id_sensor_created(hass, get_default_api_response):
     assert state.state == "1"
 
 
+async def test_queue_and_spoolman_sensors_add_no_printer_objects(
+    hass, get_default_api_response
+):
+    """Queue and Spoolman sensors don't add objects to the printer query."""
+    spoolman_status = {
+        "spoolman_connected": True,
+        "pending_reports": [],
+        "spool_id": 1,
+    }
+
+    def _call_method_side_effect(method, *args, **kwargs):
+        if method == "server.spoolman.status":
+            return spoolman_status
+        return {**get_default_api_response}
+
+    with patch(
+        "moonraker_api.MoonrakerClient.call_method",
+        side_effect=_call_method_side_effect,
+    ):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.mainsail_queue_state") is not None
+    assert hass.states.get("sensor.mainsail_spool_id") is not None
+    query_objects = hass.data[DOMAIN][config_entry.entry_id].query_obj["objects"]
+    # A bare string subscription such as ("queue_state") used to add the
+    # objects "q" and "s" with fields "u" and "p".
+    assert "q" not in query_objects
+    assert "s" not in query_objects
+
+
 async def test_spoolman_spool_id_sensor_not_created_on_error(
     hass, get_default_api_response
 ):
@@ -1246,6 +1622,224 @@ async def test_spoolman_spool_id_sensor_null_value(hass, get_default_api_respons
     assert state.state == "unknown"
 
 
+async def test_spoolman_spool_id_sensor_not_created_when_spool_id_missing(
+    hass, get_default_api_response, caplog
+):
+    """Do not create Spool ID sensor when Moonraker reports no spoolman status."""
+
+    def _call_method_side_effect(method, *args, **kwargs):
+        if method == "server.spoolman.status":
+            return {}
+        return {**get_default_api_response}
+
+    with patch(
+        "moonraker_api.MoonrakerClient.call_method",
+        side_effect=_call_method_side_effect,
+    ):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    entity_registry = get_entity_registry(hass)
+    entries = er.async_entries_for_config_entry(entity_registry, config_entry.entry_id)
+
+    spool_entry = next(
+        (e for e in entries if e.unique_id == f"{config_entry.entry_id}_spool_id"),
+        None,
+    )
+    assert spool_entry is None
+    assert "Error while setting up moonraker platform" not in caplog.text
+
+
+async def test_spoolman_spool_id_sensor_spool_id_lost(hass, get_default_api_response):
+    """Show 'unknown' when a later spoolman status has no spool_id."""
+    spoolman_status = {
+        "spoolman_connected": True,
+        "pending_reports": [],
+        "spool_id": 1,
+    }
+
+    def _call_method_side_effect(method, *args, **kwargs):
+        if method == "server.spoolman.status":
+            return spoolman_status
+        return {**get_default_api_response}
+
+    with patch(
+        "moonraker_api.MoonrakerClient.call_method",
+        side_effect=_call_method_side_effect,
+    ):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.mainsail_spool_id").state == "1"
+
+        spoolman_status = {"error": "not configured"}
+        await hass.data[DOMAIN][config_entry.entry_id].async_refresh()
+        await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.mainsail_spool_id").state == "unknown"
+
+
+U1_FILAMENT_VENDOR = ["Vendor1", "Vendor2", "Vendor3", "Vendor4"]
+U1_FILAMENT_TYPE = ["PLA", "PETG", "ABS", "TPU"]
+U1_FILAMENT_SUB_TYPE = ["SubType1", "SubType2", "SubType3", "SubType4"]
+U1_FILAMENT_COLOR_RGBA = ["E2DEDBFF", "E72F1DFF", "F4C032FF", "080A0DFF"]
+U1_FILAMENT_OFFICIAL = [True, False, True, False]
+U1_FILAMENT_SKU = [900000, 900002, 900003, 900001]
+U1_FILAMENT_EDIT = [True, False, True, False]
+U1_FILAMENT_SOFT = [False, True, False, True]
+
+
+def _u1_print_task_config():
+    return {
+        "filament_vendor": list(U1_FILAMENT_VENDOR),
+        "filament_type": list(U1_FILAMENT_TYPE),
+        "filament_sub_type": list(U1_FILAMENT_SUB_TYPE),
+        "filament_color_rgba": list(U1_FILAMENT_COLOR_RGBA),
+        "filament_official": list(U1_FILAMENT_OFFICIAL),
+        "filament_sku": list(U1_FILAMENT_SKU),
+        "filament_edit": list(U1_FILAMENT_EDIT),
+        "filament_soft": list(U1_FILAMENT_SOFT),
+    }
+
+
+async def _setup_with_print_task_config(hass, get_default_api_response, config):
+    """Set up the integration with Klipper reporting the given print_task_config."""
+
+    def _call_method_side_effect(method, *args, **kwargs):
+        if method == "server.spoolman.status":
+            return {"error": "not configured"}
+        response = {**get_default_api_response}
+        if method == "printer.objects.query" and "print_task_config" in kwargs.get(
+            "objects", {}
+        ):
+            response["status"] = {
+                **get_default_api_response["status"],
+                "print_task_config": config,
+            }
+        return response
+
+    with patch(
+        "moonraker_api.MoonrakerClient.call_method",
+        side_effect=_call_method_side_effect,
+    ):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    return config_entry
+
+
+async def test_u1_filament_sensor_created(hass, get_default_api_response):
+    """Create u1 filament sensor for the u1 print_task_config result."""
+    await _setup_with_print_task_config(
+        hass, get_default_api_response, _u1_print_task_config()
+    )
+
+    for index in range(4):
+        state = hass.states.get(f"sensor.mainsail_e{index}_filament_info")
+        assert state is not None
+        assert state.state == f"#{U1_FILAMENT_COLOR_RGBA[index]}"
+        assert state.attributes.get("vendor") == U1_FILAMENT_VENDOR[index]
+        assert state.attributes.get("type") == U1_FILAMENT_TYPE[index]
+        assert state.attributes.get("sub_type") == U1_FILAMENT_SUB_TYPE[index]
+        assert state.attributes.get("official") == U1_FILAMENT_OFFICIAL[index]
+        assert state.attributes.get("sku") == U1_FILAMENT_SKU[index]
+        assert state.attributes.get("edit") == U1_FILAMENT_EDIT[index]
+        assert state.attributes.get("soft") == U1_FILAMENT_SOFT[index]
+        assert "color_rgba" not in state.attributes
+
+
+async def test_u1_filament_sensor_not_created_without_print_task_config(
+    hass, get_default_api_response
+):
+    """Do not create u1 filament sensors when Klipper has no print_task_config."""
+    config_entry = await _setup_with_print_task_config(
+        hass, get_default_api_response, {}
+    )
+
+    entity_registry = get_entity_registry(hass)
+    entries = er.async_entries_for_config_entry(entity_registry, config_entry.entry_id)
+    assert not [e for e in entries if e.unique_id.endswith("_filament_info")]
+    assert hass.states.get("sensor.mainsail_bed_temperature") is not None
+
+
+async def test_u1_filament_sensor_query_failure(hass, get_default_api_response, caplog):
+    """A failing print_task_config probe does not abort sensor setup."""
+
+    def _call_method_side_effect(method, *args, **kwargs):
+        if method == "server.spoolman.status":
+            return {"error": "not configured"}
+        if method == "printer.objects.query" and "print_task_config" in kwargs.get(
+            "objects", {}
+        ):
+            raise TimeoutError
+        return {**get_default_api_response}
+
+    with patch(
+        "moonraker_api.MoonrakerClient.call_method",
+        side_effect=_call_method_side_effect,
+    ):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.mainsail_e0_filament_info") is None
+    assert hass.states.get("sensor.mainsail_bed_temperature") is not None
+    assert "Error while setting up moonraker platform" not in caplog.text
+
+
+async def test_u1_filament_sensor_partial_print_task_config(
+    hass, get_default_api_response
+):
+    """Missing or short attribute lists only drop those attributes."""
+    config = {
+        "filament_color_rgba": list(U1_FILAMENT_COLOR_RGBA),
+        "filament_vendor": ["Vendor1", "Vendor2"],
+    }
+    await _setup_with_print_task_config(hass, get_default_api_response, config)
+
+    assert hass.states.get("sensor.mainsail_bed_temperature") is not None
+    state = hass.states.get("sensor.mainsail_e1_filament_info")
+    assert state.state == f"#{U1_FILAMENT_COLOR_RGBA[1]}"
+    assert state.attributes.get("vendor") == "Vendor2"
+    assert "type" not in state.attributes
+    state = hass.states.get("sensor.mainsail_e3_filament_info")
+    assert state.state == f"#{U1_FILAMENT_COLOR_RGBA[3]}"
+    assert "vendor" not in state.attributes
+
+
+async def test_u1_filament_sensor_update(hass, get_default_api_response):
+    """Attributes follow the latest print_task_config, dropping removed fields."""
+    config = _u1_print_task_config()
+    config_entry = await _setup_with_print_task_config(
+        hass, get_default_api_response, config
+    )
+
+    config["filament_color_rgba"][0] = "000000FF"
+    del config["filament_vendor"]
+    with patch(
+        "moonraker_api.MoonrakerClient.call_method",
+        side_effect=lambda method, *args, **kwargs: {
+            **get_default_api_response,
+            "status": {
+                **get_default_api_response["status"],
+                "print_task_config": config,
+            },
+        },
+    ):
+        await hass.data[DOMAIN][config_entry.entry_id].async_refresh()
+        await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.mainsail_e0_filament_info")
+    assert state.state == "#000000FF"
+    assert "vendor" not in state.attributes
+    assert state.attributes.get("type") == U1_FILAMENT_TYPE[0]
+
+
 async def test_hall_filament_width_sensor_diameter_and_raw_created(
     hass, get_data, get_printer_objects_list
 ):
@@ -1307,3 +1901,176 @@ async def test_optional_sensors_ignores_empty_object_name(
     # If the guard works, setup completes without raising.
     await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
+
+
+async def test_toolhead_position_short_list(hass, get_data):
+    """Position sensors are unavailable while the position list is too short."""
+    config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+
+    get_data["status"]["toolhead"]["position"] = []
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.mainsail_toolhead_position_z")
+    assert state.state == "unavailable"
+
+
+async def test_optional_sensors_follow_up_query_error(hass, get_default_api_response):
+    """Optional sensors are skipped when the setup probe query fails."""
+    probed = {"bme280 bme280_temp", "heater_fan heater_fan", "fan"}
+    probes = []
+
+    def call_method(method, **kwargs):
+        objects = kwargs.get("objects") or {}
+        # The setup probe asks for every field of the probed objects at once.
+        if probed <= set(objects) and all(v is None for v in objects.values()):
+            probes.append(method)
+            return {"error": {"code": 503, "message": "Klippy Host not connected"}}
+        return get_default_api_response
+
+    with patch("moonraker_api.MoonrakerClient.call_method", side_effect=call_method):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert config_entry.state.value == "loaded"
+    assert probes == ["printer.objects.query"]
+    assert hass.states.get("sensor.mainsail_bme280_temp_pressure") is None
+    assert hass.states.get("sensor.mainsail_heater_fan_rpm") is None
+    assert hass.states.get("sensor.mainsail_fan_rpm") is None
+    assert hass.states.get("sensor.mainsail_bed_temperature") is not None
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"status": {}},
+        {"system_info": {"cpu_info": {"total_memory": 100}}, "status": {}},
+        {
+            "system_info": {"cpu_info": {"total_memory": 100}},
+            "status": {"system_stats": {"memavail": None}},
+        },
+        {
+            "system_info": {"cpu_info": {}},
+            "status": {"system_stats": {"memavail": 25}},
+        },
+    ],
+)
+def test_calculate_memory_used_missing_data(data):
+    """Missing memory figures give no value instead of an error."""
+    assert calculate_memory_used(data) is None
+
+
+def test_calculate_memory_used():
+    """Memory used is a percentage of the total."""
+    data = {
+        "system_info": {"cpu_info": {"total_memory": 100}},
+        "status": {"system_stats": {"memavail": 25}},
+    }
+    assert calculate_memory_used(data) == 75
+
+
+async def _setup_with_print_exception(hass, get_default_api_response, exception):
+    """Set up the integration with print_stats reporting the given exception."""
+
+    def _call_method_side_effect(method, *args, **kwargs):
+        if method == "server.spoolman.status":
+            return {"error": "not configured"}
+        response = {**get_default_api_response}
+        response["status"] = {
+            **get_default_api_response["status"],
+            "print_stats": {
+                **get_default_api_response["status"]["print_stats"],
+                "exception": exception,
+            },
+        }
+        return response
+
+    with patch(
+        "moonraker_api.MoonrakerClient.call_method",
+        side_effect=_call_method_side_effect,
+    ):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    return config_entry
+
+
+async def test_print_exception_sensor_created(hass, get_default_api_response):
+    """Report the reason the printer gives for stopping."""
+    await _setup_with_print_exception(
+        hass,
+        get_default_api_response,
+        {"id": 523, "message": "e0_filament runout", "level": 2},
+    )
+
+    state = hass.states.get("sensor.mainsail_current_print_exception")
+    assert state is not None
+    assert state.state == "e0_filament runout"
+    assert state.attributes["id"] == 523
+    assert state.attributes["level"] == 2
+
+
+async def test_print_exception_sensor_empty_exception(hass, get_default_api_response):
+    """An empty exception object still gets a sensor, with nothing to report."""
+    await _setup_with_print_exception(hass, get_default_api_response, {})
+
+    state = hass.states.get("sensor.mainsail_current_print_exception")
+    assert state.state == ""
+    assert "id" not in state.attributes
+    assert "level" not in state.attributes
+
+
+async def test_print_exception_sensor_not_a_mapping(hass, get_default_api_response):
+    """An exception that is not an object reports no message."""
+    await _setup_with_print_exception(hass, get_default_api_response, "runout")
+
+    state = hass.states.get("sensor.mainsail_current_print_exception")
+    assert state.state == ""
+    assert "id" not in state.attributes
+
+
+async def test_print_exception_sensor_not_created_without_field(hass):
+    """Klipper does not report print_stats.exception, so there is no sensor."""
+    config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.mainsail_current_print_exception") is None
+    assert hass.states.get("sensor.mainsail_bed_temperature") is not None
+
+
+async def test_print_exception_sensor_query_failure(
+    hass, get_default_api_response, caplog
+):
+    """A failing exception probe does not abort sensor setup."""
+
+    def _call_method_side_effect(method, *args, **kwargs):
+        if method == "server.spoolman.status":
+            return {"error": "not configured"}
+        if method == "printer.objects.query" and kwargs.get("objects") == {
+            "print_stats": ["exception"]
+        }:
+            raise TimeoutError
+        return {**get_default_api_response}
+
+    with patch(
+        "moonraker_api.MoonrakerClient.call_method",
+        side_effect=_call_method_side_effect,
+    ):
+        config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
+        config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.mainsail_current_print_exception") is None
+    assert hass.states.get("sensor.mainsail_bed_temperature") is not None
+    assert "Error while setting up moonraker platform" not in caplog.text

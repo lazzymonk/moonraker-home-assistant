@@ -13,7 +13,7 @@ from homeassistant.components.number import (
 from homeassistant.core import callback
 from homeassistant.const import UnitOfTemperature, PERCENTAGE
 
-from .const import DOMAIN, METHODS, OBJ
+from .const import DOMAIN, METHODS
 from .entity import BaseMoonrakerEntity
 from custom_components.moonraker.__init__ import MoonrakerDataUpdateCoordinator
 
@@ -48,14 +48,13 @@ async def async_setup_temperature_target(coordinator, entry, async_add_entities)
 
     sensors = []
 
-    config_query = {OBJ: {"configfile": ["settings"]}}
-    config_response = await coordinator.async_fetch_data(
-        METHODS.PRINTER_OBJECTS_QUERY, config_query, quiet=True
+    config_response = await coordinator.async_get_config_settings()
+    config_settings = (
+        config_response.get("status", {}).get("configfile", {}).get("settings", {})
     )
-    config_settings = config_response["status"]["configfile"].get("settings", {})
 
-    object_list = await coordinator.async_fetch_data(METHODS.PRINTER_OBJECTS_LIST)
-    for obj in object_list["objects"]:
+    object_list = await coordinator.async_get_printer_objects_list()
+    for obj in object_list.get("objects", []):
         if obj.startswith("heater_bed"):
             desc = MoonrakerNumberSensorDescription(
                 key=f"{obj}_target",
@@ -170,19 +169,16 @@ async def async_setup_temperature_target(coordinator, entry, async_add_entities)
             coordinator.add_query_objects(obj, "target")
 
     coordinator.load_sensor_data(sensors)
-    await coordinator.async_refresh()
+    await coordinator.async_refresh_new_data()
     async_add_entities([MoonrakerNumber(coordinator, entry, desc) for desc in sensors])
 
 
 async def async_setup_output_pin(coordinator, entry, async_add_entities):
     """Set optional number platform for PWM output pins."""
 
-    object_list = await coordinator.async_fetch_data(METHODS.PRINTER_OBJECTS_LIST)
+    object_list = await coordinator.async_get_printer_objects_list()
 
-    query_obj = {OBJ: {"configfile": ["settings"]}}
-    settings = await coordinator.async_fetch_data(
-        METHODS.PRINTER_OBJECTS_QUERY, query_obj, quiet=True
-    )
+    settings = await coordinator.async_get_config_settings()
 
     config_settings = (
         settings.get("status", {}).get("configfile", {}).get("settings", {})
@@ -190,7 +186,7 @@ async def async_setup_output_pin(coordinator, entry, async_add_entities):
 
     numbers = []
 
-    for obj in object_list["objects"]:
+    for obj in object_list.get("objects", []):
         if not obj.startswith("output_pin "):
             continue
 
@@ -216,7 +212,7 @@ async def async_setup_output_pin(coordinator, entry, async_add_entities):
         numbers.append(desc)
 
     coordinator.load_sensor_data(numbers)
-    await coordinator.async_refresh()
+    await coordinator.async_refresh_new_data()
     async_add_entities(
         [MoonrakerPWMOutputPin(coordinator, entry, desc) for desc in numbers]
     )
@@ -225,8 +221,8 @@ async def async_setup_output_pin(coordinator, entry, async_add_entities):
 async def async_setup_speed_factor(coordinator, entry, async_add_entities):
     """Set up speed factor number entity."""
 
-    object_list = await coordinator.async_fetch_data(METHODS.PRINTER_OBJECTS_LIST)
-    if "gcode_move" not in object_list["objects"]:
+    object_list = await coordinator.async_get_printer_objects_list()
+    if "gcode_move" not in object_list.get("objects", []):
         return
 
     desc = MoonrakerNumberSensorDescription(
@@ -242,7 +238,7 @@ async def async_setup_speed_factor(coordinator, entry, async_add_entities):
     )
 
     coordinator.load_sensor_data([desc])
-    await coordinator.async_refresh()
+    await coordinator.async_refresh_new_data()
     async_add_entities(
         [MoonrakerNumber(coordinator, entry, desc, value_multiplier=100.0)]
     )
@@ -251,7 +247,7 @@ async def async_setup_speed_factor(coordinator, entry, async_add_entities):
 async def async_setup_fan_speed(coordinator, entry, async_add_entities):
     """Set up fan speed number entity."""
 
-    object_list = await coordinator.async_fetch_data(METHODS.PRINTER_OBJECTS_LIST)
+    object_list = await coordinator.async_get_printer_objects_list()
     objects = object_list.get("objects", [])
 
     descs: list[MoonrakerNumberSensorDescription] = []
@@ -309,7 +305,7 @@ async def async_setup_fan_speed(coordinator, entry, async_add_entities):
         return
 
     coordinator.load_sensor_data(descs)
-    await coordinator.async_refresh()
+    await coordinator.async_refresh_new_data()
     async_add_entities(entities)
 
 
@@ -359,8 +355,14 @@ class MoonrakerPWMOutputPin(BaseMoonrakerEntity, NumberEntity):
             METHODS.PRINTER_GCODE_SCRIPT,
             {"script": f"SET_PIN PIN={self.pin} VALUE={round(value / 100, 2)}"},
         )
-        self._attr_native_value = value
+        self._attr_native_value = round(value, 1)
         self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        """Return True if last update succeeded and the pin's value is known."""
+        status = self.coordinator.data.get("status", {}).get(self.sensor_name)
+        return super().available and isinstance(status, dict) and "value" in status
 
     def _extract_native_value(self) -> float:
         """Return the current PWM value as percentage."""
@@ -368,7 +370,7 @@ class MoonrakerPWMOutputPin(BaseMoonrakerEntity, NumberEntity):
         obj = status.get(self.sensor_name, {})
         raw_value = obj.get("value") if isinstance(obj, dict) else None
         coerced = _coerce_float(raw_value)
-        return coerced * 100 if coerced is not None else 0.0
+        return round(coerced * 100, 1) if coerced is not None else 0.0
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -413,8 +415,19 @@ class MoonrakerNumber(BaseMoonrakerEntity, NumberEntity):
             METHODS.PRINTER_GCODE_SCRIPT,
             {"script": f"{self.update_string}{value}"},
         )
-        self._attr_native_value = value
+        self._attr_native_value = self._state_value(value)
         self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        """Return True if last update succeeded and the current value is known."""
+        if not super().available:
+            return False
+        status_key = self.entity_description.status_key
+        if status_key is None:
+            return True
+        status = self.coordinator.data.get("status", {}).get(self.sensor_name)
+        return isinstance(status, dict) and status_key in status
 
     def _extract_native_value(self) -> float:
         """Return the current number value, falling back to zero when missing."""
@@ -425,7 +438,15 @@ class MoonrakerNumber(BaseMoonrakerEntity, NumberEntity):
         obj = status.get(self.sensor_name, {})
         raw_value = obj.get(status_key) if isinstance(obj, dict) else None
         coerced = _coerce_float(raw_value)
-        return coerced * self.value_multiplier if coerced is not None else 0.0
+        if coerced is None:
+            return 0.0
+        return self._state_value(coerced * self.value_multiplier)
+
+    def _state_value(self, value: float) -> float:
+        """Keep one decimal for percentages, e.g. fan speed 59/255."""
+        if self._attr_native_unit_of_measurement == PERCENTAGE:
+            return round(value, 1)
+        return value
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -445,7 +466,7 @@ class MoonrakerFanSpeed(MoonrakerNumber):
             METHODS.PRINTER_GCODE_SCRIPT,
             {"script": f"{self.update_string}{int(adjusted_value)}"},
         )
-        self._attr_native_value = value
+        self._attr_native_value = self._state_value(value)
         self.async_write_ha_state()
 
 
@@ -459,5 +480,5 @@ class MoonrakerKlipperFanSpeed(MoonrakerNumber):
             METHODS.PRINTER_GCODE_SCRIPT,
             {"script": f"{self.update_string}{adjusted_value}"},
         )
-        self._attr_native_value = value
+        self._attr_native_value = self._state_value(value)
         self.async_write_ha_state()

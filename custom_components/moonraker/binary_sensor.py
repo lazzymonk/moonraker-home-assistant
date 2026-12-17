@@ -1,5 +1,6 @@
 """Binary sensors platform for Moonraker integration."""
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -8,9 +9,13 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
     BinarySensorEntityDescription,
 )
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
-from .const import DOMAIN, METHODS
+from . import qidi_box
+from .const import DOMAIN
 from .entity import BaseMoonrakerEntity
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -29,14 +34,15 @@ async def async_setup_entry(hass, entry, async_add_devices):
 
     await async_setup_optional_binary_sensors(coordinator, entry, async_add_devices)
     await async_setup_update_binary_sensors(coordinator, entry, async_add_devices)
+    await async_setup_qidi_box_binary_sensors(coordinator, entry, async_add_devices)
 
 
 async def async_setup_optional_binary_sensors(coordinator, entry, async_add_entities):
     """Set optional binary sensor platform."""
 
     sensors = []
-    object_list = await coordinator.async_fetch_data(METHODS.PRINTER_OBJECTS_LIST)
-    for obj in object_list["objects"]:
+    object_list = await coordinator.async_get_printer_objects_list()
+    for obj in object_list.get("objects", []):
         split_obj = obj.split()
 
         if split_obj[0] in ["filament_switch_sensor", "filament_motion_sensor"]:
@@ -75,9 +81,45 @@ async def async_setup_optional_binary_sensors(coordinator, entry, async_add_enti
             )
 
     coordinator.load_sensor_data(sensors)
-    await coordinator.async_refresh()
+    await coordinator.async_refresh_new_data()
     async_add_entities(
         [MoonrakerBinarySensor(coordinator, entry, desc) for desc in sensors]
+    )
+
+
+async def async_setup_qidi_box_binary_sensors(coordinator, entry, async_add_entities):
+    """QIDI Box drying sensors, one per Box the printer reports."""
+    try:
+        object_list = await coordinator.async_get_printer_objects_list()
+    except UpdateFailed:
+        _LOGGER.debug(
+            "Printer object list failed, don't set up QIDI Box drying sensors"
+        )
+        return
+    indices = qidi_box.slot_indices(object_list.get("objects", []))
+    sensors = [
+        create_qidi_box_drying_description(box) for box in qidi_box.box_numbers(indices)
+    ]
+    if not sensors:
+        return
+
+    coordinator.load_sensor_data(sensors)
+    await coordinator.async_refresh_new_data()
+    async_add_entities(
+        [MoonrakerBinarySensor(coordinator, entry, desc) for desc in sensors]
+    )
+
+
+def create_qidi_box_drying_description(box):
+    """Create the drying sensor of QIDI Box ``box`` (0-based)."""
+    return MoonrakerBinarySensorDescription(
+        key=f"box{box}_drying",
+        name=f"Box {box + 1} Drying",
+        is_on_fn=lambda sensor: qidi_box.box_is_drying(
+            sensor.coordinator.data["status"], box
+        ),
+        subscriptions=[("box_extras", "boxes")],
+        icon="mdi:water-percent",
     )
 
 
@@ -96,7 +138,7 @@ async def async_setup_update_binary_sensors(coordinator, entry, async_add_entiti
     )
 
     coordinator.load_sensor_data([desc])
-    await coordinator.async_refresh()
+    await coordinator.async_refresh_new_data()
     async_add_entities([MoonrakerBinarySensor(coordinator, entry, desc)])
 
 
@@ -144,8 +186,18 @@ class MoonrakerBinarySensor(BaseMoonrakerEntity, BinarySensorEntity):
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_name = description.name
         self._attr_has_entity_name = True
-        self._attr_native_value = description.is_on_fn(self)
         self._attr_icon = description.icon
+
+    @property
+    def available(self) -> bool:
+        """Return True if last update succeeded and this sensor's data is present."""
+        if not super().available:
+            return False
+        try:
+            self.is_on_fn(self)
+        except (KeyError, TypeError):
+            return False
+        return True
 
     @property
     def is_on(self) -> bool:
