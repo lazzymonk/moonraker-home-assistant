@@ -20,6 +20,8 @@ from custom_components.moonraker.const import (
     CONF_OPTION_CAMERA_SNAPSHOT,
     CONF_OPTION_CAMERA_STREAM,
     CONF_OPTION_POLLING_RATE,
+    CONF_OPTION_POWER_SWITCH,
+    CONF_OPTION_QUIET_UNREACHABLE,
     DOMAIN,
 )
 
@@ -499,6 +501,38 @@ async def test_reconfigure_flow(hass):
         entity.entity_id
         for entity in er.async_entries_for_config_entry(entity_registry, "test")
     } == entity_ids
+
+
+@pytest.mark.usefixtures("bypass_connect_client")
+async def test_reconfigure_flow_updates_power_options(hass):
+    """Test reconfigure can update the power switch and quiet logging options."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            **MOCK_CONFIG,
+            CONF_OPTION_POWER_SWITCH: "switch.old_printer_power",
+            CONF_OPTION_QUIET_UNREACHABLE: False,
+        },
+        entry_id="test",
+    )
+    config_entry.add_to_hass(hass)
+
+    result = await config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        user_input={
+            **MOCK_CONFIG,
+            CONF_OPTION_POWER_SWITCH: "switch.printer_power",
+            CONF_OPTION_QUIET_UNREACHABLE: True,
+        },
+    )
+
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert config_entry.options[CONF_OPTION_POWER_SWITCH] == "switch.printer_power"
+    assert config_entry.options[CONF_OPTION_QUIET_UNREACHABLE] is True
+    assert CONF_OPTION_POWER_SWITCH not in config_entry.data
+    assert CONF_OPTION_QUIET_UNREACHABLE not in config_entry.data
 
 
 async def test_reconfigure_flow_entry_not_ready(hass):

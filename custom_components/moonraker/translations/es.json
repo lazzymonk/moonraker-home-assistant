@@ -10,7 +10,9 @@
           "api_key": "Clave de la API (opcional)",
           "username": "Usuario (opcional, para obtener la clave de la API)",
           "password": "Contraseña (opcional)",
-          "printer_name": "Nombre de la impresora (por defecto, el nombre del servidor)"
+          "printer_name": "Nombre de la impresora (por defecto, el nombre del servidor)",
+          "quiet_unreachable_devices": "Registrar los mensajes de conexión de impresora inalcanzable solo en nivel DEBUG",
+          "power_switch_entity": "Entidad del interruptor que controla la alimentación de la impresora (opcional)"
         }
       },
       "reconfigure": {
@@ -22,7 +24,9 @@
           "api_key": "Clave de la API (opcional)",
           "username": "Usuario (opcional, para obtener la clave de la API)",
           "password": "Contraseña (opcional)",
-          "printer_name": "Nombre de la impresora (por defecto, el nombre del servidor)"
+          "printer_name": "Nombre de la impresora (por defecto, el nombre del servidor)",
+          "quiet_unreachable_devices": "Registrar los mensajes de conexión de impresora inalcanzable solo en nivel DEBUG",
+          "power_switch_entity": "Entidad del interruptor que controla la alimentación de la impresora (opcional)"
         }
       }
     },
@@ -44,6 +48,7 @@
         "data": {
           "polling_rate": "Tasa de sondeo de la integración (s)",
           "quiet_unreachable_devices": "Registrar los mensajes de conexión de impresora inalcanzable solo en nivel DEBUG",
+          "power_switch_entity": "Entidad del interruptor que controla la alimentación de la impresora (opcional)",
           "camera_stream_url": "URL de la transmisión de la cámara",
           "camera_snapshot_url": "URL de la instantánea de la cámara",
           "camera_port": "Puerto de la cámara",

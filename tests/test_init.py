@@ -551,12 +551,26 @@ async def test_setup_entry_empty_port_uses_default_for_reachability_probe(hass):
     is_reachable.assert_awaited_once_with("1.2.3.4", DEFAULT_PORT)
 
 
-async def test_setup_entry_unreachable_logs_debug_when_option_enabled(hass, caplog):
+@pytest.mark.parametrize("setting_location", ["options", "data"])
+async def test_setup_entry_unreachable_logs_debug_when_option_enabled(
+    hass, caplog, setting_location
+):
     """Unreachable printers can be configured to avoid warning-level log spam."""
     config_entry = MockConfigEntry(
         domain=DOMAIN,
-        data=MOCK_CONFIG,
-        options={CONF_OPTION_QUIET_UNREACHABLE: True},
+        data={
+            **MOCK_CONFIG,
+            **(
+                {CONF_OPTION_QUIET_UNREACHABLE: True}
+                if setting_location == "data"
+                else {}
+            ),
+        },
+        options=(
+            {CONF_OPTION_QUIET_UNREACHABLE: True}
+            if setting_location == "options"
+            else {}
+        ),
         entry_id="offline_quiet",
     )
     config_entry.add_to_hass(hass)

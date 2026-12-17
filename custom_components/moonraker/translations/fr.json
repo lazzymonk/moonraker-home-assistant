@@ -10,7 +10,9 @@
           "api_key": "Clé API (facultatif)",
           "username": "Nom d'utilisateur (facultatif, pour obtenir la clé API)",
           "password": "Mot de passe (facultatif)",
-          "printer_name": "Nom de l'imprimante (par défaut, le nom d'hôte)"
+          "printer_name": "Nom de l'imprimante (par défaut, le nom d'hôte)",
+          "quiet_unreachable_devices": "Journaliser les messages de connexion d'imprimante inaccessible uniquement au niveau DEBUG",
+          "power_switch_entity": "Entité du commutateur qui contrôle l'alimentation de l'imprimante (facultatif)"
         }
       },
       "reconfigure": {
@@ -22,7 +24,9 @@
           "api_key": "Clé API (facultatif)",
           "username": "Nom d'utilisateur (facultatif, pour obtenir la clé API)",
           "password": "Mot de passe (facultatif)",
-          "printer_name": "Nom de l'imprimante (par défaut, le nom d'hôte)"
+          "printer_name": "Nom de l'imprimante (par défaut, le nom d'hôte)",
+          "quiet_unreachable_devices": "Journaliser les messages de connexion d'imprimante inaccessible uniquement au niveau DEBUG",
+          "power_switch_entity": "Entité du commutateur qui contrôle l'alimentation de l'imprimante (facultatif)"
         }
       }
     },
@@ -44,6 +48,7 @@
         "data": {
           "polling_rate": "Fréquence d'interrogation de l'intégration (s)",
           "quiet_unreachable_devices": "Journaliser les messages de connexion d'imprimante inaccessible uniquement au niveau DEBUG",
+          "power_switch_entity": "Entité du commutateur qui contrôle l'alimentation de l'imprimante (facultatif)",
           "camera_stream_url": "URL du flux de la caméra",
           "camera_snapshot_url": "URL de l'instantané de la caméra",
           "camera_port": "Port de la caméra",

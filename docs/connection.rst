@@ -113,8 +113,9 @@ Unreachable Printer
 If you have your printer turned off by a smart switch or the printer is not reachable, the integration will periodically try to reconnect.
 This is not problematic for Home Assistant, but it may create repetitive connection messages in the Home Assistant log file.
 
-In the integration options for the affected printer, enable
-``Log unreachable printer connection messages only at DEBUG level``.
+For an existing printer, open its **Reconfigure** form to set the power switch
+entity and enable ``Log unreachable printer connection messages only at DEBUG
+level``. Both settings are also available in the printer's integration options.
 When enabled, the integration first checks whether the Moonraker host and port are reachable and avoids starting the websocket client while the endpoint is offline.
 This suppresses the normal warning/error noise for intentionally powered-off printers, while DEBUG logging still retains diagnostic information.
 If a request fails while the connection still looks open, the endpoint is checked again, so a printer that was just switched off is also handled quietly.

@@ -10,7 +10,9 @@
           "api_key": "API-sleutel (optioneel)",
           "username": "Gebruikersnaam (optioneel, om de API-sleutel op te halen)",
           "password": "Wachtwoord (optioneel)",
-          "printer_name": "Naam van de printer (standaard de hostnaam)"
+          "printer_name": "Naam van de printer (standaard de hostnaam)",
+          "quiet_unreachable_devices": "Meldingen over een onbereikbare printer alleen op DEBUG-niveau loggen",
+          "power_switch_entity": "Schakelentiteit die de printer van stroom voorziet (optioneel)"
         }
       },
       "reconfigure": {
@@ -22,7 +24,9 @@
           "api_key": "API-sleutel (optioneel)",
           "username": "Gebruikersnaam (optioneel, om de API-sleutel op te halen)",
           "password": "Wachtwoord (optioneel)",
-          "printer_name": "Naam van de printer (standaard de hostnaam)"
+          "printer_name": "Naam van de printer (standaard de hostnaam)",
+          "quiet_unreachable_devices": "Meldingen over een onbereikbare printer alleen op DEBUG-niveau loggen",
+          "power_switch_entity": "Schakelentiteit die de printer van stroom voorziet (optioneel)"
         }
       }
     },
@@ -44,6 +48,7 @@
         "data": {
           "polling_rate": "Pollinginterval van de integratie (s)",
           "quiet_unreachable_devices": "Meldingen over een onbereikbare printer alleen op DEBUG-niveau loggen",
+          "power_switch_entity": "Schakelentiteit die de printer van stroom voorziet (optioneel)",
           "camera_stream_url": "URL van de camerastream",
           "camera_snapshot_url": "URL van de camera-momentopname",
           "camera_port": "Camerapoort",

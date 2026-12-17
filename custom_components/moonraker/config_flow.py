@@ -81,8 +81,30 @@ class MoonrakerFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             if await self._async_validate_input(user_input):
+                option_keys = (
+                    CONF_OPTION_QUIET_UNREACHABLE,
+                    CONF_OPTION_POWER_SWITCH,
+                )
+                updated_data = {
+                    key: value
+                    for key, value in entry.data.items()
+                    if key not in option_keys
+                }
+                updated_data.update(
+                    {
+                        key: value
+                        for key, value in user_input.items()
+                        if key not in option_keys
+                    }
+                )
+                updated_options = {
+                    **entry.options,
+                    **{
+                        key: user_input[key] for key in option_keys if key in user_input
+                    },
+                }
                 self.hass.config_entries.async_update_entry(
-                    entry, data={**entry.data, **user_input}
+                    entry, data=updated_data, options=updated_options
                 )
                 # A loaded entry reloads through its update listener.
                 if not entry.update_listeners:
@@ -96,6 +118,14 @@ class MoonrakerFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_TLS: entry.data.get(CONF_TLS, False),
                 CONF_API_KEY: entry.data.get(CONF_API_KEY, ""),
                 CONF_PRINTER_NAME: entry.data.get(CONF_PRINTER_NAME, ""),
+                CONF_OPTION_QUIET_UNREACHABLE: entry.options.get(
+                    CONF_OPTION_QUIET_UNREACHABLE,
+                    entry.data.get(CONF_OPTION_QUIET_UNREACHABLE, False),
+                ),
+                CONF_OPTION_POWER_SWITCH: entry.options.get(
+                    CONF_OPTION_POWER_SWITCH,
+                    entry.data.get(CONF_OPTION_POWER_SWITCH, ""),
+                ),
             }
 
         # Suggested values instead of defaults, so cleared fields stay empty.
@@ -113,6 +143,10 @@ class MoonrakerFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                             TextSelectorConfig(type=TextSelectorType.PASSWORD)
                         ),
                         vol.Optional(CONF_PRINTER_NAME, default=""): str,
+                        vol.Optional(
+                            CONF_OPTION_QUIET_UNREACHABLE, default=False
+                        ): bool,
+                        vol.Optional(CONF_OPTION_POWER_SWITCH, default=""): str,
                     }
                 ),
                 suggested_values,
@@ -161,6 +195,14 @@ class MoonrakerFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                     ),
                     vol.Optional(
                         CONF_PRINTER_NAME, default=user_input[CONF_PRINTER_NAME]
+                    ): str,
+                    vol.Optional(
+                        CONF_OPTION_QUIET_UNREACHABLE,
+                        default=user_input.get(CONF_OPTION_QUIET_UNREACHABLE, False),
+                    ): bool,
+                    vol.Optional(
+                        CONF_OPTION_POWER_SWITCH,
+                        default=user_input.get(CONF_OPTION_POWER_SWITCH, ""),
                     ): str,
                     vol.Optional(
                         CONF_OPTION_POLLING_RATE,

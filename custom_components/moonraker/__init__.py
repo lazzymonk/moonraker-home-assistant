@@ -116,7 +116,10 @@ MAX_LIST_DEPTH = 10
 
 def _quiet_unreachable_logs(entry: ConfigEntry) -> bool:
     """Return whether unreachable Moonraker connection logs should be debug-only."""
-    return entry.options.get(CONF_OPTION_QUIET_UNREACHABLE, False)
+    return entry.options.get(
+        CONF_OPTION_QUIET_UNREACHABLE,
+        entry.data.get(CONF_OPTION_QUIET_UNREACHABLE, False),
+    )
 
 
 def _entry_polling_interval(entry: ConfigEntry) -> timedelta:

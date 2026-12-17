@@ -10,7 +10,9 @@
           "api_key": "API Key (Optional)",
           "username": "Username (Optional, used to fetch the API key)",
           "password": "Password (Optional)",
-          "printer_name": "Printer's Name (Defaults to the hostname)"
+          "printer_name": "Printer's Name (Defaults to the hostname)",
+          "quiet_unreachable_devices": "Log unreachable printer connection messages only at DEBUG level",
+          "power_switch_entity": "Power switch entity (Optional)"
         }
       },
       "reconfigure": {
@@ -22,7 +24,9 @@
           "api_key": "API Key (Optional)",
           "username": "Username (Optional, used to fetch the API key)",
           "password": "Password (Optional)",
-          "printer_name": "Printer's Name (Defaults to the hostname)"
+          "printer_name": "Printer's Name (Defaults to the hostname)",
+          "quiet_unreachable_devices": "Log unreachable printer connection messages only at DEBUG level",
+          "power_switch_entity": "Power switch entity (Optional)"
         }
       }
     },
@@ -44,6 +48,7 @@
         "data": {
           "polling_rate": "Integration polling rate (s)",
           "quiet_unreachable_devices": "Log unreachable printer connection messages only at DEBUG level",
+          "power_switch_entity": "Power switch entity (Optional)",
           "camera_stream_url": "Camera Stream URL",
           "camera_snapshot_url": "Camera Snapshot URL",
           "camera_port": "Camera Port",
