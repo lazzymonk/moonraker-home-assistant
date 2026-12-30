@@ -1,12 +1,12 @@
 {
   "domain": "moonraker",
   "name": "Moonraker",
-  "codeowners": ["@marcolivierarsenault", "@cashew22"],
+  "codeowners": ["@marcolivierarsenault", "@cashew22", "@lazzymonk"],
   "config_flow": true,
   "documentation": "https://moonraker-home-assistant.readthedocs.io/en/latest/",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/marcolivierarsenault/moonraker-home-assistant/issues",
+  "issue_tracker": "https://github.com/lazzymonk/moonraker-home-assistant/issues",
   "loggers": ["moonraker_api"],
   "requirements": ["moonraker-api==4.1.1"],
-  "version": "1.16.0"
+  "version": "1.16.1"
 }

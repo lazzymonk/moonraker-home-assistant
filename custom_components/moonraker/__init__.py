@@ -13,10 +13,12 @@ import voluptuous as vol
 from aiohttp import ClientConnectionError
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import (
     HomeAssistant,
     ServiceCall,
     ServiceResponse,
+    State,
     SupportsResponse,
     callback,
 )
@@ -52,6 +54,8 @@ from .const import (
     NOTIFY_STATUS_UPDATE,
     OBJ,
     PLATFORMS,
+    POWER_SWITCH_POLL_INTERVAL,
+    POWER_SWITCH_SETTLE_TIMEOUT,
     PRINTING_POLLING_RATE,
     PUSH_UPDATE_INTERVAL,
     TIMEOUT,
@@ -161,6 +165,27 @@ def _normalize_moonraker_port(port: int | str | None) -> int:
 def _entry_port(entry: ConfigEntry) -> int:
     """Return the effective Moonraker port for a config entry."""
     return _normalize_moonraker_port(entry.data.get(CONF_PORT, DEFAULT_PORT))
+
+
+async def _async_wait_for_power_switch_state(
+    hass: HomeAssistant, power_switch: str
+) -> State | None:
+    """Wait briefly for a configured power switch's state to settle.
+
+    On a Home Assistant restart the switch's own integration may still be
+    starting up, so its state can be missing, "unknown" or "unavailable"
+    for a short time after this integration's setup runs. Poll until the
+    switch reports a real state or the budget runs out, so a printer that
+    is genuinely off is not mistaken for an unreachable failure.
+    """
+    deadline = asyncio.get_running_loop().time() + POWER_SWITCH_SETTLE_TIMEOUT
+    while True:
+        state = hass.states.get(power_switch)
+        if state and state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return state
+        if asyncio.get_running_loop().time() >= deadline:
+            return state
+        await asyncio.sleep(POWER_SWITCH_POLL_INTERVAL)
 
 
 async def _async_is_tcp_reachable(host: str, port: int | str | None) -> bool:
@@ -587,18 +612,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         tls=tls,
     )
 
+    skip_connect = False
     try:
         if not await _async_is_tcp_reachable(url, port):
-            # Check if the power switch is off before reporting failure
+            # Check if the power switch is off before reporting failure. On a
+            # Home Assistant restart the switch's own integration may not have
+            # restored its state yet, so poll briefly for it to settle.
             if power_switch:
-                state = hass.states.get(power_switch)
+                state = await _async_wait_for_power_switch_state(hass, power_switch)
                 if state and state.state == "off":
                     _LOGGER.info(
                         "Printer %s is powered off via switch %s",
                         printer_name,
                         power_switch,
                     )
-                    # Proceed with setup even though unreachable
+                    # Proceed with setup without attempting to connect; the
+                    # coordinator will try again once the switch turns on.
+                    skip_connect = True
                 else:
                     _log_unreachable(
                         entry,
@@ -616,19 +646,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
                 )
                 raise ConfigEntryNotReady(f"Error connecting to {url}:{port}")
 
-        async with asyncio.timeout(TIMEOUT):
-            await api.start()
-            printer_info = await api.client.call_method("printer.info")
-            _LOGGER.debug(printer_info)
+        api_device_name = printer_name or entry.title or url
+        if not skip_connect:
+            async with asyncio.timeout(TIMEOUT):
+                await api.start()
+                printer_info = await api.client.call_method("printer.info")
+                _LOGGER.debug(printer_info)
 
-            api_device_name = (
-                printer_name
-                or printer_info.get(HOSTNAME)
-                or printer_info.get(DEVICE_TYPE)
-                or url
-            )
+                api_device_name = (
+                    printer_name
+                    or printer_info.get(HOSTNAME)
+                    or printer_info.get(DEVICE_TYPE)
+                    or url
+                )
 
-            hass.config_entries.async_update_entry(entry, title=api_device_name)
+                hass.config_entries.async_update_entry(entry, title=api_device_name)
 
     except ConfigEntryNotReady:
         await api.stop()
@@ -1134,6 +1166,8 @@ class MoonrakerDataUpdateCoordinator(DataUpdateCoordinator):
         _LOGGER.debug(f"fetching data, uuid: {myuuid}, from: {query_path.value}")
         _LOGGER.debug(f"fetching, uuid: {myuuid}, object: {query_object}")
         if not self.moonraker.client.is_connected:
+            if self._is_power_switch_off():
+                raise self._unreachable_error()
             if not await _async_is_tcp_reachable(
                 self.config_entry.data.get(CONF_URL),
                 _entry_port(self.config_entry),
@@ -1187,7 +1221,7 @@ class MoonrakerDataUpdateCoordinator(DataUpdateCoordinator):
         try:
             await self.moonraker.start()
         except Exception as exception:
-            if not await _async_is_tcp_reachable(
+            if self._is_power_switch_off() or not await _async_is_tcp_reachable(
                 self.config_entry.data.get(CONF_URL),
                 _entry_port(self.config_entry),
             ):
@@ -1217,9 +1251,16 @@ class MoonrakerDataUpdateCoordinator(DataUpdateCoordinator):
             return _QuietUnreachableUpdateFailed(error)
         return UpdateFailed(error)
 
+    def _is_power_switch_off(self) -> bool:
+        """Return whether the configured power switch reports off."""
+        if not self.power_switch:
+            return False
+        state = self.hass.states.get(self.power_switch)
+        return bool(state and state.state == "off")
+
     async def _async_send_data(self, query_path: METHODS, query_obj) -> None:
         if not self.moonraker.client.is_connected:
-            if not await _async_is_tcp_reachable(
+            if self._is_power_switch_off() or not await _async_is_tcp_reachable(
                 self.config_entry.data.get(CONF_URL),
                 _entry_port(self.config_entry),
             ):

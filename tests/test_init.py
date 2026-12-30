@@ -37,6 +37,7 @@ from custom_components.moonraker import (
 )
 from custom_components.moonraker.const import (
     CONF_OPTION_POLLING_RATE,
+    CONF_OPTION_POWER_SWITCH,
     CONF_OPTION_QUIET_UNREACHABLE,
     CONF_PORT,
     DEFAULT_PORT,
@@ -597,6 +598,121 @@ async def test_setup_entry_unreachable_logs_debug_when_option_enabled(
         and "Cannot configure moonraker instance" in record.message
         for record in caplog.records
     )
+
+
+async def test_setup_entry_proceeds_when_power_switch_already_off(hass):
+    """Setup proceeds, without attempting to connect, when the switch is off.
+
+    A printer that is off cannot answer printer.info, so setup must not try
+    to connect at all once the switch confirms it is powered down.
+    """
+    hass.states.async_set("switch.printer", "off")
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=MOCK_CONFIG,
+        options={CONF_OPTION_POWER_SWITCH: "switch.printer"},
+        entry_id="power_off_running",
+    )
+    config_entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.moonraker._async_is_tcp_reachable",
+            new_callable=AsyncMock,
+            return_value=False,
+        ),
+        patch(
+            "custom_components.moonraker.MoonrakerApiClient.start",
+            new_callable=AsyncMock,
+        ) as start,
+    ):
+        assert await async_setup_entry(hass, config_entry)
+
+    start.assert_not_awaited()
+    assert await async_unload_entry(hass, config_entry)
+
+
+async def test_setup_entry_waits_for_power_switch_state_to_settle(hass):
+    """A switch state that only appears after a short delay is still honored.
+
+    On a restart the switch's own integration may still be starting up, so
+    its state can be briefly missing or "unavailable". Setup should poll for
+    it to settle rather than immediately treating the printer as unreachable.
+    """
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=MOCK_CONFIG,
+        options={CONF_OPTION_POWER_SWITCH: "switch.printer"},
+        entry_id="power_off_settling",
+    )
+    config_entry.add_to_hass(hass)
+
+    poll_count = 0
+
+    async def fake_sleep(_delay):
+        nonlocal poll_count
+        poll_count += 1
+        hass.states.async_set("switch.printer", "off")
+
+    with (
+        patch("custom_components.moonraker.asyncio.sleep", new=fake_sleep),
+        patch(
+            "custom_components.moonraker._async_is_tcp_reachable",
+            new_callable=AsyncMock,
+            return_value=False,
+        ),
+    ):
+        assert await async_setup_entry(hass, config_entry)
+
+    assert poll_count == 1
+
+
+async def test_setup_entry_fails_when_power_switch_never_settles(hass):
+    """An unreachable printer still raises once the settle budget runs out."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=MOCK_CONFIG,
+        options={CONF_OPTION_POWER_SWITCH: "switch.printer"},
+        entry_id="power_switch_never_settles",
+    )
+    config_entry.add_to_hass(hass)
+
+    with (
+        patch("custom_components.moonraker.asyncio.sleep", new=AsyncMock()),
+        patch(
+            "custom_components.moonraker._async_is_tcp_reachable",
+            new_callable=AsyncMock,
+            return_value=False,
+        ),
+        patch(
+            "custom_components.moonraker.POWER_SWITCH_SETTLE_TIMEOUT",
+            0,
+        ),
+        pytest.raises(ConfigEntryNotReady),
+    ):
+        await async_setup_entry(hass, config_entry)
+
+
+async def test_setup_entry_still_fails_when_power_switch_on(hass):
+    """An unreachable printer still raises if the switch does not say off."""
+    hass.states.async_set("switch.printer", "on")
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=MOCK_CONFIG,
+        options={CONF_OPTION_POWER_SWITCH: "switch.printer"},
+        entry_id="power_on",
+    )
+    config_entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.moonraker._async_is_tcp_reachable",
+            new_callable=AsyncMock,
+            return_value=False,
+        ),
+        pytest.raises(ConfigEntryNotReady),
+    ):
+        await async_setup_entry(hass, config_entry)
 
 
 async def test_offline_poll_error_log_suppressed_when_option_enabled(hass, caplog):
@@ -2303,6 +2419,107 @@ async def test_reconnect_failure_when_host_went_offline(hass, quiet):
 
     assert (type(err.value) is UpdateFailed) is (not quiet)
     assert coordinator.lost_requests == 0
+    assert await async_unload_entry(hass, config_entry)
+
+
+async def test_fetch_data_reports_unreachable_when_power_switch_off(hass):
+    """A disconnected client skips the TCP probe when the switch is off."""
+    hass.states.async_set("switch.printer", "on")
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=MOCK_CONFIG,
+        options={CONF_OPTION_POWER_SWITCH: "switch.printer"},
+        entry_id="power_switch_runtime",
+    )
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+
+    hass.states.async_set("switch.printer", "off")
+
+    with (
+        patch(
+            "moonraker_api.MoonrakerClient.is_connected",
+            new_callable=PropertyMock,
+            return_value=False,
+        ),
+        patch(
+            "custom_components.moonraker._async_is_tcp_reachable",
+            new_callable=AsyncMock,
+        ) as is_reachable,
+        pytest.raises(UpdateFailed, match="is unreachable"),
+    ):
+        await coordinator.async_fetch_data(METHODS.PRINTER_INFO)
+
+    is_reachable.assert_not_awaited()
+    assert await async_unload_entry(hass, config_entry)
+
+
+async def test_restart_client_reports_unreachable_when_power_switch_off(hass):
+    """A reconnect failure skips the TCP probe when the switch is off."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=MOCK_CONFIG,
+        options={CONF_OPTION_POWER_SWITCH: "switch.printer"},
+        entry_id="power_switch_restart",
+    )
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+
+    hass.states.async_set("switch.printer", "off")
+
+    with (
+        patch(
+            "moonraker_api.MoonrakerClient.is_connected",
+            new_callable=PropertyMock,
+            return_value=False,
+        ),
+        patch(
+            "custom_components.moonraker._async_is_tcp_reachable",
+            new_callable=AsyncMock,
+        ) as is_reachable,
+        patch(
+            "custom_components.moonraker.MoonrakerApiClient.start",
+            side_effect=ConnectionError("refused"),
+        ),
+        pytest.raises(UpdateFailed, match="is unreachable"),
+    ):
+        await coordinator.async_fetch_data(METHODS.PRINTER_INFO)
+
+    is_reachable.assert_not_awaited()
+    assert await async_unload_entry(hass, config_entry)
+
+
+async def test_send_data_reports_unreachable_when_power_switch_off(hass):
+    """Sending a command skips the TCP probe when the switch is off."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=MOCK_CONFIG,
+        options={CONF_OPTION_POWER_SWITCH: "switch.printer"},
+        entry_id="power_switch_send",
+    )
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+
+    hass.states.async_set("switch.printer", "off")
+
+    with (
+        patch(
+            "moonraker_api.MoonrakerClient.is_connected",
+            new_callable=PropertyMock,
+            return_value=False,
+        ),
+        patch(
+            "custom_components.moonraker._async_is_tcp_reachable",
+            new_callable=AsyncMock,
+        ) as is_reachable,
+        pytest.raises(UpdateFailed, match="is unreachable"),
+    ):
+        await coordinator.async_send_data(METHODS.PRINTER_EMERGENCY_STOP)
+
+    is_reachable.assert_not_awaited()
     assert await async_unload_entry(hass, config_entry)
 
 

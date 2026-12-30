@@ -59,6 +59,11 @@ OBJ = "objects"
 # API timeout
 TIMEOUT = 10
 
+# How long to wait, at startup, for a configured power switch's state to
+# settle before treating an unreachable printer as a real failure.
+POWER_SWITCH_SETTLE_TIMEOUT = 30
+POWER_SWITCH_POLL_INTERVAL = 1
+
 # U1 Custom Filament Attributes
 U1_PRINT_TASK_CONFIG = "print_task_config"
 U1_FILAMENT_ATTRIBUTES = [
